@@ -1,12 +1,13 @@
 # Environments
 .env
 __pycache__/
+node_modules/
+.vercel/
 
-# Logs and Tracking
+# Logs and transcripts written by the desktop app
 *.log
-*.txt
 meeting_trackings_*.txt
 
-# OS generated files
+# OS
 .DS_Store
 Thumbs.db

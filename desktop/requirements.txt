@@ -1,0 +1,7 @@
+customtkinter
+keyboard
+groq
+faster-whisper
+soundcard
+numpy
+python-dotenv

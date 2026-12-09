@@ -56,7 +56,12 @@ class Audio_engine():
     def transcribe(self, text_callback=print):
         """The Brain: Runs in the background, converting queued audio to text."""
         print("[Setup] Loading Whisper Model...")
-        model = WhisperModel("small", device="cuda", compute_type="float16")
+        try:
+            model = WhisperModel("small", device="cuda", compute_type="float16")
+        except Exception as e:
+            # No NVIDIA card (or no cuDNN): slower, but it still works.
+            print(f"[Setup] GPU not usable ({e}). Falling back to CPU.")
+            model = WhisperModel("small", device="cpu", compute_type="int8")
         print("[Setup] Model Loaded! Ready to transcribe.")
 
         while True:
