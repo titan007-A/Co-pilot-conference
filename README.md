@@ -1,45 +1,87 @@
-# 🎧 Copilot Engine: Live AI Meeting Assistant
+# Meeting Copilot
 
-An ultra-low latency, multi-threaded AI copilot designed to run quietly alongside virtual meetings. It captures loopback system audio, transcribes it locally in real-time, and feeds context to an LLM to generate highly technical, on-the-fly suggestions when you are asked difficult questions.
+A small assistant that sits next to a call. It listens to what is being said, keeps a rolling memory of the meeting, and when I get asked something I can't answer on the spot, one hotkey gives me two lines I can say out loud.
 
-## 🧠 The Architecture
+**Try it in the browser:** https://meeting-copilot-snowy.vercel.app  
+Click *Play the sample meeting*. No sign-up, no key, no microphone needed for that.
 
-I built this using a clean MVC (Model-View-Controller) architecture to ensure the UI never freezes while the ML models process data in the background.
+![The web version halfway through the sample meeting](docs/screenshot.png)
 
-* **Audio Intercept:** Uses `soundcard` to loopback default system speakers, capturing audio from Zoom, Google Meet, or Teams natively without the need for messy virtual cables.
-* **Local Transcription:** Utilizes `faster-whisper` running locally to convert streaming speech to text, ensuring high privacy and low latency.
-* **Context Engine:** Maintains a sliding-window memory buffer. Stale conversation is dynamically compressed into meta-summaries using Llama-3 to prevent context bloat and token limits.
-* **Asynchronous UI:** Built with `customtkinter`. The heavy lifting (audio capture, transcription, and API network calls) is entirely decoupled into background daemon threads to keep the interface smooth and responsive.
+## Why I built it
 
-## ⚙️ Setup & Installation
+In my first few project calls I kept freezing on questions like "so where would you start debugging this?". I knew the answer ten minutes later. I wanted something that had been listening the whole time and could hand me a starting point in a second or two, without me alt-tabbing to type the question into a chat window.
 
-1. **Clone the repository:**
-   ```bash
-   git clone [https://github.com/yourusername/copilot-engine.git](https://github.com/yourusername/copilot-engine.git)
-   cd copilot-engine
+## How it works
 
-2.**Install dependencies:**
+```
+audio (speakers or a tab)  ->  5 s chunks  ->  Whisper  ->  text
+                                                             |
+                           last 2 minutes, word for word  <--+
+                                      |
+               older lines -> one-line notes -> packed to 5 when there are 10
+                                      |
+        hotkey  ->  notes + last 2 minutes  ->  Llama 3.1  ->  two bullets
+```
 
-    pip install customtkinter keyboard groq faster-whisper soundcard python-dotenv
+The part I spent the most time on is the memory. Sending the whole transcript on every hotkey press gets slow and expensive after twenty minutes, and sending only the last few lines loses things like "we are on Postgres 14" that were said at the start. So:
 
-3.**Environment Variables:**
-Create a .env file in the root directory and add your Groq API key:
+- the last 120 seconds stay as they were spoken,
+- anything older is summarised into a single bullet in the background, so the hotkey never waits for it,
+- when ten bullets pile up they are compressed again into five.
 
-    GROQ_API_KEY=gsk_your_api_key_here
+The prompt that produces the answer always has the same two parts: the notes, then the last two minutes. If nothing in there looks like a question, the model is told to stay quiet instead of making something up.
 
-4.**Usage**
-Run the controller script:
+## Two versions
 
-    python main.py
+| | `desktop/` | `web/` |
+|---|---|---|
+| Runs as | Python app, small always-on-top window | Static page, nothing to install |
+| Hears | Whatever the speakers play (loopback, so Zoom/Meet/Teams all work) | A browser tab you share, or the microphone |
+| Speech to text | `faster-whisper` on your own GPU, falls back to CPU | Whisper through Groq |
+| Answers | Llama 3.1 through Groq | Llama 3.1 through Groq |
+| Hotkey | `Ctrl+Alt+Space`, works from any window | `Ctrl+Space`, while the page is focused |
 
+I wrote the desktop one first. The web one came later so people could try it without cloning anything; its memory logic (`web/brain.js`) is a straight port of `desktop/brain.py`.
 
-Select your target persona (e.g., "Techie Mode") from the GUI dropdown.
+## Run the desktop app
 
-Click Start Engine Pipeline. The app will immediately begin listening to your system audio and transcribing the meeting.
+Tested on Windows 11 with an NVIDIA card. It needs a [Groq API key](https://console.groq.com/keys) (the free tier is enough).
 
-The Trigger: When asked a question, press Ctrl + Alt + Space anywhere on your computer (the hotkey works globally).
+```bash
+git clone https://github.com/titan007-A/Co-pilot-conference.git
+cd Co-pilot-conference/desktop
+pip install -r requirements.txt
+echo GROQ_API_KEY=gsk_your_key > .env
+python main.py
+```
 
-The Copilot will analyze the historical context of the meeting and instantly generate exactly 2 actionable, highly technical bullet points in the GUI for you to read out loud.
+Pick a vocabulary, press **Start Engine Pipeline**, join your call. Press `Ctrl+Alt+Space` when you need help. When you close the window, the transcript and the final notes are saved to a `meeting_trackings_*.txt` file next to the script.
 
-👨‍💻 Author
-**Built by Siddhant.**
+The global hotkey uses the `keyboard` package, which needs administrator rights on some Windows setups and root on Linux.
+
+## Run the web version locally
+
+```bash
+cd web
+python -m http.server 8000     # any static server works
+```
+
+There is no build step and no backend. The Groq key you paste is kept in the browser's local storage and sent only to `api.groq.com`.
+
+```bash
+npm test                        # 7 tests for the memory logic, plain node:test
+```
+
+## Things I know are not great yet
+
+- Whisper works on fixed 5-second pieces, so a sentence that crosses a boundary can come out split in two. Proper voice-activity chunking would fix it.
+- Nobody is labelled. The transcript does not know who is speaking, so the model has to guess which question was meant for me.
+- English only for now.
+- The browser version can only hear a tab that is shared with "Also share tab audio" ticked, and that option exists in Chrome and Edge, not Firefox or Safari.
+- The sample meeting on the site is scripted: the lines and the two answers are written by hand so it works without a key. The window, pruning and notes you see during it are the real code running on a shortened 20-second window.
+
+## A note on using it
+
+Tell the people on the call if you are transcribing them; in many places you have to. And it is a prompt for your own thinking, not a replacement for knowing the thing.
+
+Built by [Siddhant Shukla](https://github.com/titan007-A).

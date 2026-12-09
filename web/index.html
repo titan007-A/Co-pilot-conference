@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meeting Copilot</title>
+<meta name="description" content="Listens to a call, keeps a rolling memory of it, and drafts a two-line answer when you are asked something hard.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot" id="dot"></span><b>Meeting Copilot</b><span class="state" id="state">idle</span></div>
+  <nav>
+    <label class="pick">Vocabulary
+      <select id="profile"></select>
+    </label>
+    <button id="keyBtn" class="ghost">API key</button>
+    <a class="ghost" href="https://github.com/titan007-A/Co-pilot-conference">Source</a>
+  </nav>
+</header>
+
+<section class="intro" id="intro">
+  <h1>Asked something hard in a meeting? <em>Two lines, in about a second.</em></h1>
+  <p>It listens to the call, keeps the last two minutes word for word and everything older as short notes, and drafts an answer when you press <kbd>Ctrl</kbd> + <kbd>Space</kbd>.</p>
+  <div class="start">
+    <button id="demo" class="primary">Play the sample meeting</button>
+    <button id="tab">Listen to a browser tab</button>
+    <button id="mic">Use my microphone</button>
+  </div>
+  <p class="fine">The sample needs nothing. Live listening needs a free <a href="https://console.groq.com/keys" target="_blank" rel="noopener">Groq key</a>, which stays in this browser.</p>
+</section>
+
+<main>
+  <section class="panel">
+    <h2>Heard <span class="meter"><i id="level"></i></span></h2>
+    <ol id="heard" class="heard"><li class="empty">Nothing yet.</li></ol>
+  </section>
+
+  <section class="side">
+    <div class="panel answer">
+      <h2>Say this <button id="ask" class="primary small" disabled>Ask <kbd>Ctrl</kbd><kbd>Space</kbd></button></h2>
+      <div id="answer" class="say empty">Your answer shows up here.</div>
+      <div class="took" id="took"></div>
+    </div>
+    <div class="panel">
+      <h2>Memory <span class="count" id="counts">0 lines in window · 0 notes</span></h2>
+      <ul id="memory" class="notes"><li class="empty">Lines older than the window are turned into notes and listed here.</li></ul>
+    </div>
+    <button id="stop" class="ghost wide" hidden>Stop</button>
+  </section>
+</main>
+
+<dialog id="keyBox">
+  <form method="dialog">
+    <h3>Groq API key</h3>
+    <p>Used for speech-to-text (Whisper) and for the answers (Llama 3.1). It is saved in this browser's local storage and sent only to api.groq.com. There is no server behind this page.</p>
+    <input id="key" type="password" placeholder="gsk_..." autocomplete="off" spellcheck="false">
+    <div class="row"><button value="cancel" class="ghost">Cancel</button><button id="forget" value="forget" class="ghost">Forget key</button><button value="save" class="primary">Save</button></div>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
