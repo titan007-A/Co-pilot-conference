@@ -9,7 +9,7 @@ Click *Play the sample meeting*. No sign-up, no key, no microphone needed for th
 
 ## Why I built it
 
-In my first few project calls I kept freezing on questions like "so where would you start debugging this?". I knew the answer ten minutes later. I wanted something that had been listening the whole time and could hand me a starting point in a second or two, without me alt-tabbing to type the question into a chat window.
+Everyone gets stuck on a hard question in a meeting now and then, and the good answer usually shows up ten minutes too late. I wanted something that had been listening the whole time and could hand over a starting point in a second or two, without alt-tabbing to type the question into a chat window.
 
 ## How it works
 
@@ -23,7 +23,7 @@ audio (speakers or a tab)  ->  5 s chunks  ->  Whisper  ->  text
         hotkey  ->  notes + last 2 minutes  ->  Llama 3.1  ->  two bullets
 ```
 
-The part I spent the most time on is the memory. Sending the whole transcript on every hotkey press gets slow and expensive after twenty minutes, and sending only the last few lines loses things like "we are on Postgres 14" that were said at the start. So:
+The interesting part is the memory. Sending the whole transcript on every hotkey press gets slow and expensive after twenty minutes, and sending only the last few lines loses things like "we are on Postgres 14" that were said at the start. So:
 
 - the last 120 seconds stay as they were spoken,
 - anything older is summarised into a single bullet in the background, so the hotkey never waits for it,
@@ -45,7 +45,7 @@ I wrote the desktop one first. The web one came later so people could try it wit
 
 ## Run the desktop app
 
-Tested on Windows 11 with an NVIDIA card. It needs a [Groq API key](https://console.groq.com/keys) (the free tier is enough).
+Written and used on Windows with an NVIDIA card; I have not tried it on macOS. It needs a [Groq API key](https://console.groq.com/keys) (the free tier is enough).
 
 ```bash
 git clone https://github.com/titan007-A/Co-pilot-conference.git
