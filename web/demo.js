@@ -1,3 +1,4 @@
+import { PROMPTS, NOTHING_YET } from "./brain.js";
 // A scripted meeting, so the page can be tried without a key or a microphone.
 // The lines and the answers below are written by hand. Everything else (the
 // window, the pruning, the memory) is the real engine running on a short clock.
@@ -32,11 +33,11 @@ const FACTS = [
 
 export async function scriptedLlm(system, user) {
   await new Promise((r) => setTimeout(r, 450)); // about what the real call takes
-  if (system.startsWith("You are a technical copilot")) {
+  if (system === PROMPTS.answer) {
     const fresh = user.split("SECONDS ---")[1] || "";
     const lastLine = fresh.trim().split("\n").pop() || "";
     for (const [re, text] of ANSWERS) if (re.test(lastLine)) return text;
-    return "Monitoring context for technical queries...";
+    return NOTHING_YET;
   }
   for (const [re, text] of FACTS) if (re.test(user)) return text;
   return "nothing";

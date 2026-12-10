@@ -5,21 +5,34 @@
 // grows past `maxBullets` it gets squeezed again into five. The answer prompt
 // is always: long-term memory + whatever is still inside the window.
 
-export const NOTHING_YET = "Monitoring context for technical queries...";
+export const NOTHING_YET = "NO_QUESTION";
+export const NOTHING_FRESH = "Nothing fresh to go on yet. Waiting for someone to speak.";
 
 export const PROMPTS = {
-  answer: `You are a technical copilot helping an engineer during a live call.
-Read the recent conversation. If they were asked a technical question or handed a problem, give a short answer they can say out loud straight away.
+  // Any question counts, not only technical ones: GPT-OSS takes "technical questions only" literally and
+  // stays quiet on everything else, even an obvious general-knowledge question.
+  answer: `You help someone during a live call: a meeting, an interview, a class or a quiz. You get what was said recently, written down by speech recognition.
+Find the most recent question or problem in it, whether it was put to them or asked out loud, and give a short answer they can say straight away.
 
 Rules:
-1. Exactly 2 bullet points, each starting with "-".
-2. No greeting, no lead-in.
-3. Be specific: name the command, the setting or the check, not "look at the database".
-4. Never use placeholders like table_name.column1. If a name is unknown, describe the fix in general terms.
-5. If the conversation is small talk or has no technical question in it, reply with exactly: "${NOTHING_YET}"`,
+1. Exactly 2 bullet points, each starting with "-". The first gives the answer itself; the second adds the key reason, fact or next step.
+2. No greeting, no lead-in, no repeating the question.
+3. Any subject counts: technical, general knowledge, studies, business, or about the person. Be specific: name the fact, the number, the command or the setting.
+4. Speech recognition gets words wrong. Read past them to the question that was most likely asked.
+5. Never use placeholders like table_name.column1. If a name is unknown, answer in general terms.
+6. Never make up facts about the meeting, the people or what was decided.
+7. Only if there is no real question or problem in it (greetings, thanks, small talk such as lunch, weather or traffic), reply with exactly: "${NOTHING_YET}"`,
   compress: `You keep notes for a meeting. Pull the technical facts and decisions out of this piece of transcript and write them as one short bullet starting with "-". If it is only small talk, reply with the single word: nothing`,
   meta: `Compress these meeting notes into the 5 facts that matter most. Keep names, technologies and decisions. Write exactly 5 bullets starting with "-".`,
 };
+
+// The lines of an answer, whatever bullets the model used (-, •, *, dashes, 1.), or [] when it
+// said there was no question or sent nothing back.
+export function answerLines(text) {
+  text = String(text || "").trim();
+  if (!text || text.includes(NOTHING_YET)) return [];
+  return text.split("\n").map((l) => l.replace(/^\s*(?:[-•*–—]|\d+[.)])\s*/, "").replace(/\*\*/g, "").trim()).filter(Boolean);
+}
 
 export class Brain {
   constructor({ llm, windowSeconds = 120, maxBullets = 10, now = () => Date.now() / 1000, onMemory = () => {} }) {
@@ -73,7 +86,7 @@ export class Brain {
 
   async suggest() {
     this.prune();
-    if (!this.recent.length) return "Nothing fresh to go on yet. Waiting for someone to speak.";
+    if (!this.recent.length) return NOTHING_FRESH;
     return (await this.llm(PROMPTS.answer, this.prompt(), { maxTokens: 170 })).trim();
   }
 }
