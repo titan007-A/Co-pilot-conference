@@ -20,7 +20,7 @@ audio (speakers or a tab)  ->  5 s chunks  ->  Whisper  ->  text
                                       |
                older lines -> one-line notes -> packed to 5 when there are 10
                                       |
-        hotkey  ->  notes + last 2 minutes  ->  Llama 3.1  ->  two bullets
+        hotkey  ->  notes + last 2 minutes  ->  GPT-OSS 20B  ->  two bullets
 ```
 
 The interesting part is the memory. Sending the whole transcript on every hotkey press gets slow and expensive after twenty minutes, and sending only the last few lines loses things like "we are on Postgres 14" that were said at the start. So:
@@ -38,7 +38,7 @@ The prompt that produces the answer always has the same two parts: the notes, th
 | Runs as | Python app, small always-on-top window | Static page, nothing to install |
 | Hears | Whatever the speakers play (loopback, so Zoom/Meet/Teams all work) | A browser tab you share, or the microphone |
 | Speech to text | `faster-whisper` on your own GPU, falls back to CPU | Whisper through Groq |
-| Answers | Llama 3.1 through Groq | Llama 3.1 through Groq |
+| Answers | GPT-OSS 20B through Groq | GPT-OSS 20B through Groq |
 | Hotkey | `Ctrl+Alt+Space`, works from any window | `Ctrl+Space`, while the page is focused |
 
 I wrote the desktop one first. The web one came later so people could try it without cloning anything; its memory logic (`web/brain.js`) is a straight port of `desktop/brain.py`.
@@ -46,6 +46,8 @@ I wrote the desktop one first. The web one came later so people could try it wit
 ## Run the desktop app
 
 Written and used on Windows with an NVIDIA card; I have not tried it on macOS. It needs a [Groq API key](https://console.groq.com/keys) (the free tier is enough).
+
+Groq retires models every few months; Llama 3.1 8B, which this used first, was shut down on 16 Aug 2026. Both versions now keep a short list of models, skip one that is gone, and as a last resort ask Groq which chat models the key can use.
 
 ```bash
 git clone https://github.com/titan007-A/Co-pilot-conference.git
@@ -66,10 +68,10 @@ cd web
 python -m http.server 8000     # any static server works
 ```
 
-There is no build step and no backend. The Groq key you paste is kept in the browser's local storage and sent only to `api.groq.com`.
+There is no build step and no backend. The Groq key you paste is kept in the browser's local storage and sent only to `api.groq.com`. The key window has a **Get a free key** button that opens Groq's keys page, and Save checks the key with Groq before keeping it.
 
 ```bash
-npm test                        # 7 tests for the memory logic, plain node:test
+npm test                        # memory logic and the Groq model fallback, plain node:test
 ```
 
 ## Things I know are not great yet
