@@ -29,7 +29,8 @@
     <button id="tab">Listen to a browser tab</button>
     <button id="mic">Use my microphone</button>
   </div>
-  <p class="fine">The sample needs nothing. Live listening needs a free <a href="https://console.groq.com/keys" target="_blank" rel="noopener">Groq key</a>, which stays in this browser.</p>
+  <p class="fine">The sample needs nothing. Live listening needs a free Groq key, which stays in this browser.</p>
+  <a class="getkey small" href="https://console.groq.com/keys" target="_blank" rel="noopener">Get a free key <span aria-hidden="true">↗</span></a>
 </section>
 
 <main>
@@ -55,9 +56,16 @@
 <dialog id="keyBox">
   <form method="dialog">
     <h3>Groq API key</h3>
-    <p>Used for speech-to-text (Whisper) and for the answers (Llama 3.1). It is saved in this browser's local storage and sent only to api.groq.com. There is no server behind this page.</p>
-    <input id="key" type="password" placeholder="gsk_..." autocomplete="off" spellcheck="false">
-    <div class="row"><button value="cancel" class="ghost">Cancel</button><button id="forget" value="forget" class="ghost">Forget key</button><button value="save" class="primary">Save</button></div>
+    <p>Used for speech-to-text (Whisper) and for the answers (GPT-OSS 20B). It is saved in this browser's local storage and sent only to api.groq.com. There is no server behind this page.</p>
+    <a class="getkey" href="https://console.groq.com/keys" target="_blank" rel="noopener">Get a free key <span aria-hidden="true">↗</span></a>
+    <ol class="steps">
+      <li>Sign in to Groq (a Google account works) and press <b>Create API Key</b>.</li>
+      <li>Copy the key. It starts with <code>gsk_</code>.</li>
+      <li>Paste it here and press Save.</li>
+    </ol>
+    <input id="key" type="password" placeholder="gsk_..." autocomplete="off" spellcheck="false" aria-describedby="keyErr">
+    <p id="keyErr" class="err" role="alert" hidden></p>
+    <div class="row"><button value="cancel" class="ghost">Cancel</button><button id="forget" value="forget" class="ghost">Forget key</button><button id="save" value="save" class="primary">Save</button></div>
   </form>
 </dialog>
 

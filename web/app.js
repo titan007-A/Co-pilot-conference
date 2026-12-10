@@ -1,5 +1,5 @@
 import { Brain, NOTHING_YET } from "./brain.js";
-import { chat, transcribe } from "./groq.js";
+import { chat, transcribe, checkKey } from "./groq.js";
 import { openTab, openMic, listen } from "./audio.js";
 import { LINES, scriptedLlm } from "./demo.js";
 
@@ -177,11 +177,27 @@ async function goLive(open, label) {
 
 // ---------- key dialog ----------
 let afterKey = null;
+function keyError(text) { $("keyErr").textContent = text; $("keyErr").hidden = !text; }
 function openKey(then = null) {
   afterKey = then;
+  $("keyBox").returnValue = "";          // so closing with Esc never counts as the last Save
   $("key").value = localStorage.getItem("groq_key") || "";
+  keyError("");
   $("keyBox").showModal();
 }
+// Save asks Groq first, so a wrong or half-copied key is caught here and not in the middle of a call.
+$("keyBox").querySelector("form").addEventListener("submit", async (e) => {
+  if (e.submitter?.value !== "save") return;
+  e.preventDefault();
+  const key = $("key").value.trim();
+  if (!key) return keyError("Paste your key first.");
+  $("save").disabled = true; $("save").textContent = "Checking…";
+  const ok = await checkKey(key);
+  $("save").disabled = false; $("save").textContent = "Save";
+  if (ok === false) return keyError(key.startsWith("gsk_") ? "Groq did not accept this key. Copy it again from the keys page." : "Groq did not accept this. A Groq key starts with gsk_.");
+  $("keyBox").close("save");
+  if (ok === null) toast("Saved. Groq could not be reached to check the key.");
+});
 $("keyBox").addEventListener("close", () => {
   const how = $("keyBox").returnValue;
   if (how === "forget") localStorage.removeItem("groq_key");

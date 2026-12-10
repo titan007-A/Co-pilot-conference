@@ -66,3 +66,12 @@ dialog p { font-size:.88rem; color:#3d3b35; margin:0 0 .9rem; }
 dialog input { width:100%; padding:.6rem .7rem; border:1px solid var(--line); border-radius:7px; background:#fff; font-family:"IBM Plex Mono",monospace; font-size:.85rem; }
 .row { display:flex; gap:.5rem; justify-content:flex-end; margin-top:1rem; }
 .toast { position:fixed; left:50%; bottom:1.5rem; transform:translateX(-50%); background:var(--ink); color:var(--paper); padding:.7rem 1rem; border-radius:8px; font-size:.9rem; max-width:min(34rem,92vw); }
+
+/* key dialog: where to get a key */
+.getkey { display:inline-flex; align-items:center; gap:.35rem; background:var(--ink); color:var(--card); border:1px solid var(--ink); border-radius:7px; padding:.55rem .95rem; text-decoration:none; font-weight:500; font-size:.92rem; }
+.getkey:hover { opacity:.88; }
+.getkey.small { padding:.35rem .7rem; font-size:.82rem; margin-top:.55rem; }
+dialog .steps { font-size:.86rem; color:#3d3b35; margin:.9rem 0 .9rem; padding-left:1.2rem; line-height:1.55; }
+dialog code { font:500 .82rem "IBM Plex Mono",monospace; }
+.err { color:#a3261b; font-size:.84rem !important; margin:.5rem 0 0 !important; }
+.intro .fine + .getkey { margin-top:0; }

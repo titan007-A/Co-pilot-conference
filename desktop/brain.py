@@ -4,6 +4,18 @@ import time
 import threading
 from groq import Groq
 
+# Groq retires models every few months (Llama 3.1 8B went on 16 Aug 2026), and a request for that
+# name then fails. So keep a list in order of preference and move on when one is gone.
+# https://console.groq.com/docs/deprecations
+MODELS = ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
+NOT_CHAT = ("whisper", "tts", "orpheus", "playai", "guard", "compound", "distil")
+
+
+def _retired(err):
+    status = getattr(err, "status_code", None)
+    text = str(err).lower()
+    return status == 404 or any(w in text for w in ("model_not_found", "decommissioned", "does not exist"))
+
 class CopilotBrain:
     def __init__(self, api_key=None, max_content_chunks=30, time_limit_seconds=120):
         # API and setup
@@ -11,6 +23,7 @@ class CopilotBrain:
         if not self.api_key:
             raise ValueError("Groq API key not found. Set the GROQ_API_KEY environment variable.")
         self.client = Groq(api_key=self.api_key)
+        self.working_model = None
         
         self.time_limit_seconds = time_limit_seconds
         self.context_buffer = collections.deque(maxlen=100) # Fixed: maxlen
@@ -46,6 +59,36 @@ class CopilotBrain:
             self.long_term_summary = ""
             self.summary_bullet_count = 0
 
+    def _complete(self, system, user, max_tokens, temperature):
+        """One question to Groq. Tries the model that worked last, then the list, then whatever Groq lists."""
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        queue = [m for m in [self.working_model, *MODELS] if m]
+        tried, asked_groq = set(), False
+        while True:
+            model = next((m for m in queue if m not in tried), None)
+            if model is None:
+                if asked_groq:
+                    raise RuntimeError("Groq has no chat model this app can use right now.")
+                asked_groq = True
+                queue = [m.id for m in self.client.models.list().data
+                         if getattr(m, "active", True) is not False and not any(w in m.id for w in NOT_CHAT)]
+                continue
+            tried.add(model)
+            extra = {"max_completion_tokens": max_tokens}
+            if model.startswith("openai/gpt-oss"):
+                # GPT-OSS thinks before it answers. Keep that short and out of the reply; it counts
+                # against the token limit, so give it room.
+                extra = {"max_completion_tokens": max_tokens + 400, "reasoning_effort": "low", "include_reasoning": False}
+            try:
+                completion = self.client.chat.completions.create(
+                    model=model, messages=messages, temperature=temperature, extra_body=extra)
+            except Exception as err:
+                if _retired(err):
+                    continue
+                raise
+            self.working_model = model
+            return (completion.choices[0].message.content or "").strip()
+
     def _trigger_meta_summary(self):
         """compacting long term summary into its absolute skeletal form"""
         print("[Memory Alert] Triggering meta summarization of long term summary")
@@ -53,22 +96,9 @@ class CopilotBrain:
             bloated_memory = self.long_term_summary
             
         try:
-            meta_completion = self.client.chat.completions.create( # Fixed: completions
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "You are a database architect. Compress these historical meeting notes into the 5 most critical technical/architectural facts. Retain specific names, technologies, and decisions. Discard outdated or minor details. Format as exactly 5 bullet points using the '-' character."
-                    },
-                    {
-                        "role": "user",
-                        "content": bloated_memory
-                    }
-                ],
-                model="llama-3.1-8b-instant",  
-                temperature=0.1,  
-                max_tokens=150
-            )
-            condensed_memory = meta_completion.choices[0].message.content.strip()
+            condensed_memory = self._complete(
+                "You are a database architect. Compress these historical meeting notes into the 5 most critical technical/architectural facts. Retain specific names, technologies, and decisions. Discard outdated or minor details. Format as exactly 5 bullet points using the '-' character.",
+                bloated_memory, max_tokens=150, temperature=0.1)
             
             # Safely overwrite the old bloated memory with the new hyper-dense memory
             with self.memory_lock:
@@ -84,23 +114,9 @@ class CopilotBrain:
     def _compress_stale_data(self, stale_text_block):
         """Background task: Compresses expired text into a single bullet point."""
         try:
-            summary_completion = self.client.chat.completions.create( # Fixed: completions
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "You are a meeting archivist. Extract the core technical facts, decisions, or architectural details from the provided transcript block. Compress it into a single, concise bullet point starting with '-'. If it's just casual chatter, return nothing."
-                    },
-                    {
-                        "role": "user",
-                        "content": stale_text_block
-                    }
-                ],
-                model="llama-3.1-8b-instant",  
-                temperature=0.1,  
-                max_tokens=50    
-            )
-
-            compressed_fact = summary_completion.choices[0].message.content.strip()
+            compressed_fact = self._complete(
+                "You are a meeting archivist. Extract the core technical facts, decisions, or architectural details from the provided transcript block. Compress it into a single, concise bullet point starting with '-'. If it's just casual chatter, return nothing.",
+                stale_text_block, max_tokens=50, temperature=0.1)
             
             if compressed_fact and "nothing" not in compressed_fact.lower():
                 with self.memory_lock:
@@ -162,23 +178,9 @@ class CopilotBrain:
         final_prompt += f"--- RECENT CONVERSATION (Last 2 Minutes) ---\n{fresh_conversation}"
 
         try:
-            chat_completion = self.client.chat.completions.create( # Fixed: completions
-                messages=[
-                    {
-                        "role": "system",
-                        "content": self.system_prompt
-                    },
-                    {
-                        "role": "user",
-                        "content": final_prompt
-                    }
-                ],
-                model="llama-3.1-8b-instant",  
-                temperature=0.2,  
-                max_tokens=150    
-            )
-
-            suggestion = chat_completion.choices[0].message.content.strip()
+            suggestion = self._complete(
+                self.system_prompt,
+                final_prompt, max_tokens=150, temperature=0.2)
             ui_callback(suggestion)
 
         except Exception as e:
