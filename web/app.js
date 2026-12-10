@@ -1,4 +1,4 @@
-import { Brain, NOTHING_YET } from "./brain.js";
+import { Brain, NOTHING_YET, NOTHING_FRESH, answerLines } from "./brain.js";
 import { chat, transcribe, checkKey } from "./groq.js";
 import { openTab, openMic, listen } from "./audio.js";
 import { LINES, scriptedLlm } from "./demo.js";
@@ -53,11 +53,14 @@ function showAnswer(text, ms) {
   const box = $("answer");
   box.className = "say";
   box.textContent = "";
-  if (text === NOTHING_YET || !text.includes("-")) {
+  const lines = answerLines(text);
+  if (!lines.length || !ms || text === NOTHING_FRESH) {
+    // No answer to show: the model found no question, sent nothing, or this is a message (error, waiting).
     box.classList.add("quiet");
-    box.textContent = text === NOTHING_YET ? "No question in the last stretch of conversation. Still listening." : text;
+    box.textContent = !String(text || "").trim() ? "The AI sent back an empty answer. Press Ask again."
+      : text.includes(NOTHING_YET) ? "No question in the last stretch of conversation. Still listening." : text;
   } else {
-    for (const line of text.split("\n").map((l) => l.replace(/^[-•*]\s*/, "").trim()).filter(Boolean)) {
+    for (const line of lines) {
       const p = document.createElement("p");
       p.textContent = line;
       box.append(p);

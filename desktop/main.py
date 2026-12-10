@@ -92,6 +92,10 @@ class CopilotController:
     def handle_ai_suggestion(self, text):
         """Callback for when the LLM finishes generating an answer."""
         logger.info("AI Suggestion generated successfully.")
+        if "NO_QUESTION" in text:
+            text = "No question in the last stretch of conversation. Still listening."
+        elif not text.strip():
+            text = "The AI sent back an empty answer. Press the hotkey again."
         self.ui.update_ai_answer(text)
 
     def trigger_brain(self):

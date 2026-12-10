@@ -34,17 +34,20 @@ class CopilotBrain:
         self.max_summary_bullets = 10
         self.memory_lock = threading.Lock() # Fixed: Capital L for Lock()
         
-        self.system_prompt = """You are an elite technical copilot assisting an engineer during a live conference call.
-        Read the recent conversation context. If the user was asked a technical question or presented with an architectural problem, provide a concise, highly technical, 2-bullet-point answer they can read out loud immediately.
+        # Any question counts, not only technical ones: GPT-OSS takes "technical questions only"
+        # literally and stays quiet on everything else. Same wording as web/brain.js.
+        self.system_prompt = """You help someone during a live call: a meeting, an interview, a class or a quiz. You get what was said recently, written down by speech recognition.
+Find the most recent question or problem in it, whether it was put to them or asked out loud, and give a short answer they can say straight away.
 
-        STRICT RULES:
-        1. Output exactly 2 bullet points. No more, no less.
-        2. Zero introductory filler, greetings, or conversational fluff.
-        3. Speak naturally but technically (e.g., recommend checking the Oracle execution plan or querying the data dictionary rather than vaguely saying 'look at the database').
-        4. NEVER use generic placeholders like 'table_name.column1'. If specific variables are unknown, describe the architectural fix generally.
-        5. Provide actionable, specific diagnostic steps rather than vague advice.
-        6. CRITICAL: If the recent context is just casual conversation, pleasantries, or contains no actionable technical problem/question, output EXACTLY and ONLY: "Monitoring context for technical queries..."
-        """
+Rules:
+1. Exactly 2 bullet points, each starting with "-". The first gives the answer itself; the second adds the key reason, fact or next step.
+2. No greeting, no lead-in, no repeating the question.
+3. Any subject counts: technical, general knowledge, studies, business, or about the person. Be specific: name the fact, the number, the command or the setting.
+4. Speech recognition gets words wrong. Read past them to the question that was most likely asked.
+5. Never use placeholders like table_name.column1. If a name is unknown, answer in general terms.
+6. Never make up facts about the meeting, the people or what was decided.
+7. Only if there is no real question or problem in it (greetings, thanks, small talk such as lunch, weather or traffic), reply with exactly: "NO_QUESTION"
+"""
         
     def add_context(self, text):
         """adding new transcriptions into the memory buffer"""

@@ -93,3 +93,20 @@ test("the scripted meeting answers its two questions and stays quiet on lunch", 
   assert.equal(answers[2], NOTHING_YET);
   assert.ok(brain.memory.length >= 2);
 });
+
+test("answerLines reads any bullet style and treats 'no question' and empty as nothing", async () => {
+  const { answerLines } = await import("../web/brain.js");
+  assert.deepEqual(answerLines("- one\n- two"), ["one", "two"]);
+  assert.deepEqual(answerLines("• one\n• two"), ["one", "two"]);
+  assert.deepEqual(answerLines("1. **one**\n2) two"), ["one", "two"]);
+  assert.deepEqual(answerLines("– one\n— two"), ["one", "two"]);
+  assert.deepEqual(answerLines("The hand: 27 bones."), ["The hand: 27 bones."]);
+  assert.deepEqual(answerLines(NOTHING_YET), []);
+  assert.deepEqual(answerLines(`- ${NOTHING_YET}\n- nothing was asked`), []);
+  assert.deepEqual(answerLines(""), []);
+});
+
+test("the answer prompt takes any subject, not only technical questions", () => {
+  assert.match(PROMPTS.answer, /Any subject counts/);
+  assert.doesNotMatch(PROMPTS.answer, /technical question in it/);
+});
