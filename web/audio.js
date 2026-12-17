@@ -1,6 +1,4 @@
-// Records a stream in short, self-contained pieces. MediaRecorder only writes
-// a valid file header at the start, so instead of slicing one long recording
-// the recorder is stopped and started again for every piece.
+import { Pieces } from "./pieces.js";
 
 export async function openTab() {
   // Chrome only shares audio when the user ticks "Also share tab audio".
@@ -12,54 +10,43 @@ export async function openTab() {
   return stream;
 }
 
-export const openMic = () => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+// Echo cancelling would take out the other side of the call when it plays through the speakers.
+export const openMic = () => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
 
-export function listen(stream, { seconds = 5, onChunk, onLevel = () => {}, onEnd = () => {} }) {
-  const audio = new MediaStream(stream.getAudioTracks());
-  const ctx = new AudioContext();
-  const meter = ctx.createAnalyser();
-  meter.fftSize = 1024;
-  ctx.createMediaStreamSource(audio).connect(meter);
-  const samples = new Float32Array(meter.fftSize);
-
-  let running = true, loudest = 0, recorder, timer;
-
-  const level = setInterval(() => {
-    meter.getFloatTimeDomainData(samples);
-    let sum = 0;
-    for (const s of samples) sum += s * s;
-    const rms = Math.sqrt(sum / samples.length);
-    loudest = Math.max(loudest, rms);
-    onLevel(rms);
-  }, 100);
-
-  function next() {
-    if (!running) return;
-    loudest = 0;
-    const parts = [];
-    recorder = new MediaRecorder(audio, { mimeType: "audio/webm;codecs=opus" });
-    recorder.ondataavailable = (e) => e.data.size && parts.push(e.data);
-    recorder.onstop = () => {
-      // Whisper invents sentences when it is handed silence, so quiet pieces are dropped here.
-      if (loudest > 0.012 && parts.length) onChunk(new Blob(parts, { type: "audio/webm" }));
-      next();
-    };
-    recorder.start();
-    timer = setTimeout(() => recorder.state === "recording" && recorder.stop(), seconds * 1000);
+// 16 kHz is what Whisper works in. Firefox cannot open a microphone at another rate than its own.
+function connect(stream) {
+  let ctx = new AudioContext({ sampleRate: 16000 });
+  try {
+    return { ctx, source: ctx.createMediaStreamSource(stream) };
+  } catch {
+    ctx.close();
+    ctx = new AudioContext();
+    return { ctx, source: ctx.createMediaStreamSource(stream) };
   }
+}
 
+// During a call this page is usually a background tab, where Chrome slows timers down to one a
+// minute. The worklet is not slowed, so everything here runs off its messages.
+export async function listen(stream, { onPiece, onLevel = () => {}, onEnd = () => {} }) {
+  const { ctx, source } = connect(new MediaStream(stream.getAudioTracks()));
+  await Promise.race([
+    ctx.audioWorklet.addModule(new URL("recorder.js", import.meta.url)),
+    new Promise((_, no) => setTimeout(no, 5000, new Error("The browser could not start recording. Reload the page and try again."))),
+  ]);
+  const recorder = new AudioWorkletNode(ctx, "recorder", { numberOfOutputs: 0 });
+  const pieces = new Pieces({ onPiece });
+  recorder.port.onmessage = (e) => running && onLevel(pieces.push(e.data), pieces.voiced);
+
+  let running = true;
   function stop() {
     if (!running) return;
     running = false;
-    clearInterval(level);
-    clearTimeout(timer);
-    if (recorder?.state === "recording") recorder.stop();
     stream.getTracks().forEach((t) => t.stop());
     ctx.close();
     onEnd();
   }
-
   stream.getTracks().forEach((t) => t.addEventListener("ended", stop));
-  next();
-  return stop;
+  source.connect(recorder);
+  await ctx.resume();
+  return { rate: ctx.sampleRate, stop, flush: () => pieces.send() };
 }
