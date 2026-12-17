@@ -46,6 +46,7 @@ h2 { font:500 .74rem "IBM Plex Mono",monospace; text-transform:uppercase; letter
 .heard time { font:.72rem/2 "IBM Plex Mono",monospace; color:var(--soft); }
 .heard li.old { color:#9a968a; }
 .heard li.note { grid-template-columns:1fr; font:.74rem "IBM Plex Mono",monospace; color:var(--amber); }
+.pending { font:.74rem "IBM Plex Mono",monospace; color:var(--soft); margin:.7rem 0 0; min-height:1.1rem; }
 .empty { color:var(--soft); font-size:.92rem; }
 li.empty { display:block !important; }
 

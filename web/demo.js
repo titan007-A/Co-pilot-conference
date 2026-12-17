@@ -34,8 +34,8 @@ const FACTS = [
 export async function scriptedLlm(system, user) {
   await new Promise((r) => setTimeout(r, 450)); // about what the real call takes
   if (system === PROMPTS.answer) {
-    const fresh = user.split("SECONDS ---")[1] || "";
-    const lastLine = fresh.trim().split("\n").pop() || "";
+    const just = user.split("--- JUST SAID ---\n")[1].split("\n\n")[0];
+    const lastLine = just.split("\n").pop();
     for (const [re, text] of ANSWERS) if (re.test(lastLine)) return text;
     return NOTHING_YET;
   }

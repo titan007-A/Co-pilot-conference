@@ -13,6 +13,9 @@
 <header>
   <div class="brand"><span class="dot" id="dot"></span><b>Meeting Copilot</b><span class="state" id="state">idle</span></div>
   <nav>
+    <label class="pick">Spoken
+      <select id="spoken"></select>
+    </label>
     <label class="pick">Vocabulary
       <select id="profile"></select>
     </label>
@@ -22,7 +25,7 @@
 </header>
 
 <section class="intro" id="intro">
-  <h1>Asked something hard in a meeting? <em>Two lines, in about a second.</em></h1>
+  <h1>Asked something hard in a meeting? <em>Two lines, in a few seconds.</em></h1>
   <p>It listens to the call, keeps the last two minutes word for word and everything older as short notes, and drafts an answer when you press <kbd>Ctrl</kbd> + <kbd>Space</kbd>.</p>
   <div class="start">
     <button id="demo" class="primary">Play the sample meeting</button>
@@ -37,6 +40,7 @@
   <section class="panel">
     <h2>Heard <span class="meter"><i id="level"></i></span></h2>
     <ol id="heard" class="heard"><li class="empty">Nothing yet.</li></ol>
+    <p id="pending" class="pending"></p>
   </section>
 
   <section class="side">
@@ -56,7 +60,7 @@
 <dialog id="keyBox">
   <form method="dialog">
     <h3>Groq API key</h3>
-    <p>Used for speech-to-text (Whisper) and for the answers (GPT-OSS 20B). It is saved in this browser's local storage and sent only to api.groq.com. There is no server behind this page.</p>
+    <p>Used for speech-to-text (Whisper) and for the answers (GPT-OSS 120B). It is saved in this browser's local storage and sent only to api.groq.com. There is no server behind this page.</p>
     <a class="getkey" href="https://console.groq.com/keys" target="_blank" rel="noopener">Get a free key <span aria-hidden="true">↗</span></a>
     <ol class="steps">
       <li>Sign in to Groq (a Google account works) and press <b>Create API Key</b>.</li>
