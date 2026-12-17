@@ -1,5 +1,6 @@
 import collections
 import os
+import re
 import time
 import threading
 from groq import Groq
@@ -7,7 +8,11 @@ from groq import Groq
 # Groq retires models every few months (Llama 3.1 8B went on 16 Aug 2026), and a request for that
 # name then fails. So keep a list in order of preference and move on when one is gone.
 # https://console.groq.com/docs/deprecations
-MODELS = ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
+#
+# The free plan allows 100 requests a day for each model. Notes stay on the small one, so they
+# never use up what the answers need.
+ANSWER_MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+NOTES_MODELS = ["openai/gpt-oss-20b"]
 NOT_CHAT = ("whisper", "tts", "orpheus", "playai", "guard", "compound", "distil")
 
 
@@ -16,6 +21,38 @@ def _retired(err):
     text = str(err).lower()
     return status == 404 or any(w in text for w in ("model_not_found", "decommissioned", "does not exist"))
 
+
+def _busy(err):
+    return getattr(err, "status_code", None) == 429
+
+
+# Same wording as web/brain.js.
+ANSWER_PROMPT = """You help someone during a live call: a meeting, an interview, a class or a quiz. You get what was said, written down by speech recognition. Nobody is labelled.
+Answer the last question or problem under "JUST SAID", correctly and in words they can say straight away. The parts above it are there to show what it refers to; questions in them were answered already.
+
+Rules:
+1. Exactly 2 bullet points, each starting with "-". The first gives the answer itself; the second adds the key reason, fact or next step. Cover every part of that one question.
+2. No greeting, no lead-in, no repeating the question.
+3. Any subject counts: technical, general knowledge, studies, business, or about the person. Be specific: name the fact, the number, the command or the setting.
+4. Speech recognition gets words wrong. Read past them to the question that was most likely asked.
+5. Use what was said in the call when the question is about it. Otherwise answer from what you know.
+6. A question about this call, the team or a past decision can only be answered from what is written above. If it is not there, never guess. Example, when no vendor was named: "Which vendor did we pick?"
+- Let me check that and come back to you today.
+- It should be in the notes of the last meeting.
+7. You write as the person on the call, never as an AI. You know nothing about their life or work, so leave square brackets for it. Example: "Tell me about a project you are proud of."
+- I built [project], which [what it does and for whom].
+- The hardest part was [problem]; I solved it by [what you did], and the result was [number].
+8. Never use placeholders like table_name.column1. For a sum, write the calculation before the result: "90 seats x 250 rupees = 22,500 rupees".
+9. Only if nothing under "JUST SAID" is a real question or problem (greetings, thanks, small talk such as lunch, weather or traffic), reply with exactly: "NO_QUESTION"
+"""
+NOTES_PROMPT = """You keep notes for a meeting. Pull the facts, names, numbers and decisions out of this piece of transcript and write them in English as at most 3 short bullets, each starting with "-". If it is only small talk, reply with the single word: nothing"""
+SHORTEN_PROMPT = """Shorten these meeting notes to the 12 facts that matter most. Keep names, numbers, technologies and decisions. Write only bullets starting with "-"."""
+
+
+def _bullets(text):
+    return [line.strip() for line in text.split("\n") if line.strip().startswith("-")]
+
+
 class CopilotBrain:
     def __init__(self, api_key=None, max_content_chunks=30, time_limit_seconds=120):
         # API and setup
@@ -23,53 +60,39 @@ class CopilotBrain:
         if not self.api_key:
             raise ValueError("Groq API key not found. Set the GROQ_API_KEY environment variable.")
         self.client = Groq(api_key=self.api_key)
-        self.working_model = None
-        
-        self.time_limit_seconds = time_limit_seconds
-        self.context_buffer = collections.deque(maxlen=100) # Fixed: maxlen
-        
-        # Meta summary
-        self.long_term_summary = ""
-        self.summary_bullet_count = 0
-        self.max_summary_bullets = 10
-        self.memory_lock = threading.Lock() # Fixed: Capital L for Lock()
-        
-        # Any question counts, not only technical ones: GPT-OSS takes "technical questions only"
-        # literally and stays quiet on everything else. Same wording as web/brain.js.
-        self.system_prompt = """You help someone during a live call: a meeting, an interview, a class or a quiz. You get what was said recently, written down by speech recognition.
-Find the most recent question or problem in it, whether it was put to them or asked out loud, and give a short answer they can say straight away.
 
-Rules:
-1. Exactly 2 bullet points, each starting with "-". The first gives the answer itself; the second adds the key reason, fact or next step.
-2. No greeting, no lead-in, no repeating the question.
-3. Any subject counts: technical, general knowledge, studies, business, or about the person. Be specific: name the fact, the number, the command or the setting.
-4. Speech recognition gets words wrong. Read past them to the question that was most likely asked.
-5. Never use placeholders like table_name.column1. If a name is unknown, answer in general terms.
-6. Never make up facts about the meeting, the people or what was decided.
-7. Only if there is no real question or problem in it (greetings, thanks, small talk such as lunch, weather or traffic), reply with exactly: "NO_QUESTION"
-"""
-        
+        self.time_limit_seconds = time_limit_seconds
+        self.context_buffer = collections.deque(maxlen=100)  # [time, text, number of the ask it was new for]
+        self.asks = 0
+
+        self.leaving = []  # out of the window, not in the notes yet
+        self.long_term_summary = ""
+        self.max_summary_bullets = 24
+        self.summarizing = False
+        self.memory_lock = threading.Lock()
+
     def add_context(self, text):
         """adding new transcriptions into the memory buffer"""
         if text.strip():
-            # Store as a timestamped tuple for the sliding window
-            self.context_buffer.append((time.time(), text.strip())) # Fixed: append
+            self.context_buffer.append([time.time(), text.strip(), 0])
+            self._prune_stale_context()
     
     def clear_context(self):
         """erases previous buffers (when switching meeting profiles)"""
         self.context_buffer.clear()
         with self.memory_lock:
+            self.leaving = []
             self.long_term_summary = ""
-            self.summary_bullet_count = 0
 
-    def _complete(self, system, user, max_tokens, temperature):
-        """One question to Groq. Tries the model that worked last, then the list, then whatever Groq lists."""
+    def _complete(self, models, system, user, max_tokens, temperature, effort="low"):
+        """One question to Groq. Tries the models in order, then whatever Groq lists."""
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-        queue = [m for m in [self.working_model, *MODELS] if m]
-        tried, asked_groq = set(), False
+        queue, tried, asked_groq, busy = list(models), set(), False, None
         while True:
             model = next((m for m in queue if m not in tried), None)
             if model is None:
+                if busy:
+                    raise busy
                 if asked_groq:
                     raise RuntimeError("Groq has no chat model this app can use right now.")
                 asked_groq = True
@@ -79,112 +102,86 @@ Rules:
             tried.add(model)
             extra = {"max_completion_tokens": max_tokens}
             if model.startswith("openai/gpt-oss"):
-                # GPT-OSS thinks before it answers. Keep that short and out of the reply; it counts
-                # against the token limit, so give it room.
-                extra = {"max_completion_tokens": max_tokens + 400, "reasoning_effort": "low", "include_reasoning": False}
+                # GPT-OSS thinks before it answers. Keep that out of the reply; it counts against
+                # the token limit, so give it room.
+                room = 400 if effort == "low" else 900
+                extra = {"max_completion_tokens": max_tokens + room, "reasoning_effort": effort, "include_reasoning": False}
             try:
                 completion = self.client.chat.completions.create(
                     model=model, messages=messages, temperature=temperature, extra_body=extra)
             except Exception as err:
+                if _busy(err):
+                    busy = err
+                    continue
                 if _retired(err):
                     continue
                 raise
-            self.working_model = model
             return (completion.choices[0].message.content or "").strip()
 
-    def _trigger_meta_summary(self):
-        """compacting long term summary into its absolute skeletal form"""
-        print("[Memory Alert] Triggering meta summarization of long term summary")
-        with self.memory_lock:
-            bloated_memory = self.long_term_summary
-            
+    def _summarize(self, count):
+        """Background task: turns the lines that left the window into notes."""
+        leaving = self.leaving
         try:
-            condensed_memory = self._complete(
-                "You are a database architect. Compress these historical meeting notes into the 5 most critical technical/architectural facts. Retain specific names, technologies, and decisions. Discard outdated or minor details. Format as exactly 5 bullet points using the '-' character.",
-                bloated_memory, max_tokens=150, temperature=0.1)
-            
-            # Safely overwrite the old bloated memory with the new hyper-dense memory
+            reply = self._complete(NOTES_MODELS, NOTES_PROMPT, "\n".join(leaving[:count]), max_tokens=140, temperature=0.1)
+            notes = _bullets(reply)
             with self.memory_lock:
-                self.long_term_summary = condensed_memory
-                # Recalculate the active bullet count
-                self.summary_bullet_count = len([line for line in self.long_term_summary.split('\n') if line.strip().startswith('-')])
-            
-            print("[Memory Alert] Meta-Summarization complete. Context optimized.")
-
+                if self.leaving is not leaving:
+                    return  # cleared meanwhile
+                del leaving[:count]
+                self.long_term_summary = "\n".join(_bullets(self.long_term_summary) + notes)
+                everything = self.long_term_summary
+            if len(_bullets(everything)) >= self.max_summary_bullets:
+                packed = _bullets(self._complete(NOTES_MODELS, SHORTEN_PROMPT, everything, max_tokens=500, temperature=0.1))
+                if packed:
+                    with self.memory_lock:
+                        self.long_term_summary = "\n".join(packed)
         except Exception as e:
-            print(f"[Memory Error] Meta-Summarization failed: {e}")
-    
-    def _compress_stale_data(self, stale_text_block):
-        """Background task: Compresses expired text into a single bullet point."""
-        try:
-            compressed_fact = self._complete(
-                "You are a meeting archivist. Extract the core technical facts, decisions, or architectural details from the provided transcript block. Compress it into a single, concise bullet point starting with '-'. If it's just casual chatter, return nothing.",
-                stale_text_block, max_tokens=50, temperature=0.1)
-            
-            if compressed_fact and "nothing" not in compressed_fact.lower():
-                with self.memory_lock:
-                    # Append the new bullet point
-                    if self.long_term_summary:
-                        self.long_term_summary += f"\n{compressed_fact}"
-                    else:
-                        self.long_term_summary = compressed_fact
-                    
-                    self.summary_bullet_count += 1
-                
-                print(f"[Memory Updated]: {compressed_fact}")
-
-                # If we hit the bloat limit, trigger compression sequentially
-                if self.summary_bullet_count >= self.max_summary_bullets:
-                    self._trigger_meta_summary()
-
-        except Exception as e:
-            print(f"[Memory Error] Could not compress data: {e}")
+            # The lines are still in self.leaving, so they stay in the prompt and are tried again later.
+            print(f"[Memory Error] Could not write notes: {e}")
+        finally:
+            self.summarizing = False
 
     def _prune_stale_context(self):
-        """Sweeps the buffer, removing data older than the time limit and triggering compression."""
-        current_time = time.time()
-        stale_chunks = []
-        
-        while self.context_buffer and (current_time - self.context_buffer[0][0]) > self.time_limit_seconds:
-            expired_tuple = self.context_buffer.popleft()
-            stale_chunks.append(expired_tuple[1])
+        """Moves lines out of the window, and has them summarized about a minute of talk at a time."""
+        cutoff = time.time() - self.time_limit_seconds
+        with self.memory_lock:
+            while self.context_buffer and self.context_buffer[0][0] < cutoff:
+                self.leaving.append(self.context_buffer.popleft()[1])
+            waiting, count = sum(len(t) for t in self.leaving), len(self.leaving)
+        if waiting > 1200 and not self.summarizing:
+            self.summarizing = True
+            threading.Thread(target=self._summarize, args=(count,), daemon=True).start()
 
-        if stale_chunks:
-            expired_text_block = "\n".join(stale_chunks)
-            # Send to background thread so hotkey stays fast
-            compression_thread = threading.Thread(
-                target=self._compress_stale_data, 
-                args=(expired_text_block,), 
-                daemon=True
-            )
-            compression_thread.start()
+    def build_prompt(self):
+        """Notes, then what led up to the question, then what was said since the last ask."""
+        lines = list(self.context_buffer)
+        if any(not line[2] for line in lines):
+            self.asks += 1
+        for line in lines:
+            line[2] = line[2] or self.asks
+        with self.memory_lock:
+            before = self.leaving + [text for _, text, ask in lines if ask != self.asks]
+            notes = self.long_term_summary
+        just = "\n".join(text for _, text, ask in lines if ask == self.asks)
+        language = "Answer in the language it was asked in."
+        if re.search("[\u0900-\u097f]", just):
+            language = 'Both bullets must be in Hinglish, Hindi in English letters, like: "Inner join sirf matching rows deta hai."'
+        return (f"--- NOTES FROM EARLIER ---\n{notes}\n\n--- BEFORE THAT ---\n" + "\n".join(before)
+                + f"\n\n--- JUST SAID ---\n{just}\n\n"
+                'Answer the last question under "JUST SAID". If it asks what was decided, agreed or said before and that '
+                f"is not written above, say only that you will check. {language}")
 
     def generate_suggestion(self, ui_callback):
-        """Combines the long-term summary and fresh context, sends to LLM, and passes result to UI."""
+        """Sends the notes and the recent conversation to the model and passes the answer to the UI."""
         self._prune_stale_context()
-
-        if len(self.context_buffer) == 0:
-            ui_callback("Context buffer is currently empty or data is too old. Waiting for fresh audio...")
+        if not self.context_buffer:
+            ui_callback("Nothing fresh to go on yet. Waiting for someone to speak.")
             return
-
-        ui_callback("Analyzing historical and immediate context...") 
-
-        # Safely read the long-term memory
-        with self.memory_lock:
-            current_long_term_memory = self.long_term_summary
-
-        fresh_text_only = [item[1] for item in self.context_buffer]
-        fresh_conversation = "\n".join(fresh_text_only)
-
-        # The final prompt must look like
-        final_prompt = f"--- MEETING SUMMARY (Older Context) ---\n{current_long_term_memory}\n\n"
-        final_prompt += f"--- RECENT CONVERSATION (Last 2 Minutes) ---\n{fresh_conversation}"
-
+        ui_callback("Thinking...")
         try:
-            suggestion = self._complete(
-                self.system_prompt,
-                final_prompt, max_tokens=150, temperature=0.2)
-            ui_callback(suggestion)
-
+            ui_callback(self._complete(ANSWER_MODELS, ANSWER_PROMPT, self.build_prompt(), max_tokens=300, temperature=0.2, effort="medium"))
         except Exception as e:
-            ui_callback(f"[Error] Could not reach AI backend: {e}")
+            if _busy(e):
+                ui_callback("Groq's free limit is used up for now. Try again in a little while.")
+            else:
+                ui_callback(f"[Error] Could not reach AI backend: {e}")
