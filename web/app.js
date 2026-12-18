@@ -1,18 +1,21 @@
 import { Brain, NOTHING_YET, NOTHING_FRESH, answerLines } from "./brain.js";
-import { chat, transcribe, checkKey } from "./groq.js";
+import { MODELS, chat, transcribe, checkKey } from "./groq.js";
 import { openTab, openMic, listen } from "./audio.js";
+import { SpeechQueue, wav } from "./pieces.js";
 import { LINES, scriptedLlm } from "./demo.js";
 
 const $ = (id) => document.getElementById(id);
 
-// Words handed to Whisper as a hint, so it spells the jargon of the meeting right.
+// Handed to Whisper as a hint, so it spells the jargon of the meeting right. It follows a sentence better than a list.
 const PROFILES = {
-  Engineering: "API, latency, Postgres, Kubernetes, PyTorch, YOLO, SQL, Docker, cache, queue, deploy.",
-  Student: "B.Tech, Computer Science, semester, assignment, internship, professor, viva, project report.",
-  Business: "KPIs, Q3, ROI, sprint, deliverables, action items, roadmap, stakeholders.",
+  Engineering: "A call about an API, latency, Postgres, Redis, SQL, Docker, Kubernetes, PyTorch, caching, queues and deploys.",
+  Student: "A talk about B.Tech, Computer Science, the semester, an assignment, an internship, the viva and the project report.",
+  Business: "A meeting about KPIs, Q3, ROI, the sprint, deliverables, action items, the roadmap and stakeholders.",
 };
 
-let brain, stopListening, started = 0, demoRun = 0, ticks = 0;
+const LANGUAGES = { "Any language": "", English: "en", "Hindi / Hinglish": "hi" };
+
+let brain, stopListening, catchUp, asking = false, started = 0, demoRun = 0, ticks = 0;
 const live = () => document.body.classList.contains("running");
 
 // ---------- small view helpers ----------
@@ -85,18 +88,15 @@ function showMemory(notes) {
 // Grey out lines that have left the window, and keep the counters honest.
 setInterval(() => {
   if (!brain) return;
-  // Live, expired lines are batched (one summary call per 15 s at most) to stay inside Groq's free limits.
-  if (live() && (brain.windowSeconds < 60 || ++ticks % 15 === 0)) {
-    brain.prune();
-  }
+  if (live() && (brain.windowSeconds < 60 || ++ticks % 15 === 0)) brain.prune();
   const cutoff = brain.now() - brain.windowSeconds;
   for (const li of $("heard").children) if (li.dataset.at && +li.dataset.at < cutoff) li.classList.add("old");
   $("counts").textContent = `${brain.recent.length} lines in window · ${brain.memory.length} notes`;
 }, 1000);
 
 // ---------- the session ----------
-function begin(label, llm, windowSeconds) {
-  brain = new Brain({ llm, windowSeconds, onMemory: showMemory });
+function begin(label, options) {
+  brain = new Brain({ ...options, onMemory: showMemory });
   started = Date.now();
   $("heard").innerHTML = "";
   showMemory([]);
@@ -112,7 +112,8 @@ function begin(label, llm, windowSeconds) {
 function end() {
   demoRun++;
   stopListening?.();
-  stopListening = null;
+  stopListening = catchUp = null;
+  $("pending").textContent = "";
   document.body.classList.remove("running");
   $("ask").disabled = true;
   $("stop").hidden = true;
@@ -121,21 +122,27 @@ function end() {
 }
 
 async function ask() {
-  if (!brain || $("ask").disabled) return;
+  if (!brain || asking || $("ask").disabled) return;
+  asking = true;
   const t0 = performance.now();
   $("answer").className = "say quiet";
-  $("answer").textContent = "Thinking…";
   try {
+    if (catchUp) {
+      $("answer").textContent = "Writing down the last few seconds…";
+      await catchUp();
+    }
+    $("answer").textContent = "Thinking…";
     showAnswer(await brain.suggest(), performance.now() - t0);
   } catch (e) {
     showAnswer(e.message);
   }
+  asking = false;
 }
 
 async function playDemo() {
   end();
   const run = demoRun;
-  begin("sample meeting", scriptedLlm, 20); // a 20-second window, so the memory fills while you watch
+  begin("sample meeting", { llm: scriptedLlm, windowSeconds: 20, noteChars: 0 }); // a 20-second window, so the memory fills while you watch
   heard("Sample meeting: scripted lines and hand-written answers. The window is 20 s here instead of 120 s.", "note");
   for (const line of LINES) {
     const [text, wantsAnswer] = Array.isArray(line) ? line : [line];
@@ -163,19 +170,40 @@ async function goLive(open, label) {
     return toast(e.name === "NotAllowedError" ? "Permission was not given." : e.message);
   }
   end();
-  begin(label, chat(key), 120);
-  let queue = Promise.resolve();
-  stopListening = listen(stream, {
-    onLevel: (rms) => ($("level").style.width = `${Math.min(100, rms * 600)}%`),
-    onEnd: () => live() && end(),
-    // One request at a time, so lines land in the order they were spoken.
-    onChunk: (blob) => (queue = queue.then(async () => {
-      try {
-        const text = await transcribe(key, blob, PROFILES[$("profile").value]);
-        if (text && live()) { brain.add(text); heard(text); }
-      } catch (e) { toast(e.message); }
-    })),
+  begin(label, { llm: chat(key), answerWith: { models: MODELS.answer, effort: "medium" } });
+  let ears, lastProblem = "";
+  const queue = new SpeechQueue({
+    most: 16000 * 600,
+    send: (samples) => transcribe(key, wav(samples, ears.rate), { hint: PROFILES[$("profile").value], language: LANGUAGES[$("spoken").value] }),
+    onText: (text) => { brain.add(text); heard(text); lastProblem = ""; },
+    onError: (e) => {
+      // A failed connection is worth another try. A refused key is not.
+      if (e instanceof TypeError) e = Object.assign(e, { wait: 3, message: "Groq cannot be reached. Trying again." });
+      const text = e.wait > 3 ? `${e.message} What is said meanwhile is kept and written down then.` : e.message;
+      if (text.replace(/\d+/g, "") !== lastProblem) heard(text, "note");
+      lastProblem = text.replace(/\d+/g, "");
+    },
   });
+  const mine = demoRun;
+  try {
+    ears = await listen(stream, {
+      onPiece: (samples) => queue.add(samples),
+      onLevel: (rms, voiced) => {
+        $("level").style.width = `${Math.min(100, rms * 600)}%`;
+        $("pending").textContent = voiced >= 1 ? `${Math.round(voiced)} s heard. Written down at the next pause, or when you press Ask.` : "";
+      },
+      onEnd: () => mine === demoRun && live() && end(),
+    });
+  } catch (e) {
+    stream.getTracks().forEach((t) => t.stop());
+    end();
+    return toast(e.message);
+  }
+  stopListening = () => { queue.close(); ears.stop(); };
+  catchUp = () => {
+    ears.flush();
+    return Promise.race([queue.settled(), new Promise((r) => setTimeout(r, 8000))]);
+  };
 }
 
 // ---------- key dialog ----------
@@ -213,6 +241,9 @@ $("keyBox").addEventListener("close", () => {
 
 // ---------- wiring ----------
 for (const name of Object.keys(PROFILES)) $("profile").add(new Option(name));
+for (const name of Object.keys(LANGUAGES)) $("spoken").add(new Option(name));
+$("spoken").value = localStorage.getItem("spoken") || "Any language";
+$("spoken").addEventListener("change", () => localStorage.setItem("spoken", $("spoken").value));
 $("profile").addEventListener("change", () => {
   if (!brain || !live()) return;
   brain.clear();

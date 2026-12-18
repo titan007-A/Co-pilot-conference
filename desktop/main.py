@@ -101,15 +101,15 @@ class CopilotController:
     def trigger_brain(self):
         """Fires when the global hotkey is pressed."""
         logger.info("Hotkey detected. Triggering Copilot Brain...")
-        self.ui.update_ai_answer("Analyzing historical and immediate context...") 
+        self.ui.update_ai_answer("Writing down the last few seconds...") 
         
-        brain_thread = threading.Thread(
-            target=self.brain.generate_suggestion,
-            args=(self.handle_ai_suggestion,),
-            name="BrainThread",
-            daemon=True
-        )
+        brain_thread = threading.Thread(target=self.answer, name="BrainThread", daemon=True)
         brain_thread.start()
+
+    def answer(self):
+        """The question was asked a moment ago: wait until it is in the transcript, then answer."""
+        self.engine.catch_up()
+        self.brain.generate_suggestion(self.handle_ai_suggestion)
 
     def start_pipeline(self):
         """Spins up background processing loops and registers the hotkey."""

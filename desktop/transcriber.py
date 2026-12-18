@@ -4,7 +4,10 @@ import queue
 import threading
 import sys
 import os
+import time
 from faster_whisper import WhisperModel
+
+from pieces import BLOCK, Pieces
 
 # NVIDIA DLL PATH SETUP
 
@@ -27,16 +30,17 @@ class Audio_engine():
         # Audio configuration
         self.native_samplerate = 48000     
         self.whisper_sample_rate = 16000   
-        self.chunk_duration = 4.0          
-        self.language = "en"
+        self.language = None  # Whisper finds out by itself; "en" or "hi" fixes it
         self.audio_queue = queue.Queue()
+        self.pieces = Pieces(self.audio_queue.put)
+        self.send_now = threading.Event()
         self.is_running = False  
 
-        # FIXED: Short, comma-separated keywords prevent the model from hallucinating fake sentences.
+        # A hint for spelling. Whisper follows a sentence better than a list.
         self.prompt_profiles = {
-            "Techie Mode": "Harshit, computer vision, machine learning, YOLO, PyTorch, SQL, Oracle database, CustomTkinter, Python, API, latency.",
-            "Student Mode": "B.Tech, Computer Science, Information Technology, 5th semester, course registration, assignments, internship, professor, tuition.",
-            "Corporate Mode": "KPIs, Q3, ROI, agile sprints, deliverables, action items, bandwidth, sync meeting, touchpoint."
+            "Techie Mode": "A call about an API, latency, Postgres, Redis, SQL, Docker, Python, PyTorch, YOLO and machine learning.",
+            "Student Mode": "A talk about B.Tech, Computer Science, the semester, an assignment, an internship, the viva and the project report.",
+            "Corporate Mode": "A meeting about KPIs, Q3, ROI, the sprint, deliverables, action items, the roadmap and stakeholders."
         }
         self.current_profile_name = "Techie Mode"
         self.current_prompt = self.prompt_profiles[self.current_profile_name]
@@ -57,7 +61,7 @@ class Audio_engine():
         """The Brain: Runs in the background, converting queued audio to text."""
         print("[Setup] Loading Whisper Model...")
         try:
-            model = WhisperModel("small", device="cuda", compute_type="float16")
+            model = WhisperModel("large-v3-turbo", device="cuda", compute_type="float16")
         except Exception as e:
             # No NVIDIA card (or no cuDNN): slower, but it still works.
             print(f"[Setup] GPU not usable ({e}). Falling back to CPU.")
@@ -65,9 +69,8 @@ class Audio_engine():
         print("[Setup] Model Loaded! Ready to transcribe.")
 
         while True:
+            whisper_ready_audio = self.audio_queue.get()
             try:
-                whisper_ready_audio = self.audio_queue.get()
-
                 # Read current prompt configuration state
                 active_prompt = self.current_prompt
 
@@ -76,44 +79,52 @@ class Audio_engine():
                     beam_size=4,
                     language=self.language,
                     vad_filter=True,
-                    vad_parameters=dict(
-                        threshold=0.5,
-                        min_speech_duration_ms=250,
-                        min_silence_duration_ms=1000,
-                        speech_pad_ms=400
-                    ),
                     condition_on_previous_text=False,
                     initial_prompt=active_prompt  
                 )
 
-                for segment in segments:
-                    text = segment.text.strip()
-                    if text:
-                        text_callback(f"{text}")  
+                heard = " ".join(s.text.strip() for s in segments if not self._invented(s)).strip()
+                if heard:
+                    text_callback(heard)
 
             except Exception as e:
                 print(f"Transcription error: {e}")   
+            finally:
+                self.audio_queue.task_done()
+
+    @staticmethod
+    def _invented(segment):
+        """Loops, and words Whisper writes when there are none."""
+        return segment.compression_ratio > 2.4 or (segment.no_speech_prob > 0.6 and segment.avg_logprob < -0.7)
+
+    def catch_up(self, timeout=8.0):
+        """Returns when everything said up to now is written down."""
+        until = time.time() + timeout
+        self.send_now.set()
+        while self.is_running and time.time() < until:
+            if not self.send_now.is_set() and not self.audio_queue.unfinished_tasks:
+                return
+            time.sleep(0.05)
 
     def start_listening(self):
         """The Ear: Runs on the main thread, capturing desktop audio."""
-        frames_per_chunk = int(self.native_samplerate * self.chunk_duration)
+        frames_per_block = int(self.native_samplerate * BLOCK)
         downsample_ratio = self.native_samplerate // self.whisper_sample_rate
         self.is_running = True  
         
         try:
             with self.loopback_mic.recorder(samplerate=self.native_samplerate) as mic:
                 while self.is_running:  
-                    # Record exactly 4 seconds of audio (This blocks for exactly 4 seconds)
-                    chunk = mic.record(numframes=frames_per_chunk)
-                    
-                    # Convert the stereo system audio to mono
-                    mono_data = np.mean(chunk, axis=1, dtype=np.float32)
-                    
-                    # Downsample from 48000Hz to 16000Hz for Whisper
-                    whisper_ready_audio = mono_data[::downsample_ratio]
-                    
-                    # Push the fully processed chunk to the Whisper thread
-                    self.audio_queue.put(whisper_ready_audio)
+                    block = mic.record(numframes=frames_per_block)
+
+                    # Mono, then 48 to 16 kHz. Averaging keeps high tones from folding back into the speech.
+                    mono = np.mean(block, axis=1, dtype=np.float32)
+                    whole = len(mono) // downsample_ratio * downsample_ratio
+                    self.pieces.push(mono[:whole].reshape(-1, downsample_ratio).mean(axis=1))
+
+                    if self.send_now.is_set():
+                        self.pieces.send()
+                        self.send_now.clear()
 
         except KeyboardInterrupt:
             print("\n[Exit] Quitted successfully.")

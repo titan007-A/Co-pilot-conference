@@ -14,22 +14,33 @@ Everyone gets stuck on a hard question in a meeting now and then, and the good a
 ## How it works
 
 ```
-audio (speakers or a tab)  ->  5 s chunks  ->  Whisper  ->  text
-                                                             |
-                           last 2 minutes, word for word  <--+
-                                      |
-               older lines -> one-line notes -> packed to 5 when there are 10
-                                      |
-        hotkey  ->  notes + last 2 minutes  ->  GPT-OSS 20B  ->  two bullets
+audio (speakers or a tab)  ->  cut at pauses  ->  Whisper  ->  text
+                                                                |
+                              last 2 minutes, word for word  <--+
+                                         |
+                  older lines -> short notes -> packed when there are 24
+                                         |
+   hotkey  ->  the last few seconds  ->  notes + last 2 minutes  ->  GPT-OSS 120B  ->  two bullets
 ```
 
-The interesting part is the memory. Sending the whole transcript on every hotkey press gets slow and expensive after twenty minutes, and sending only the last few lines loses things like "we are on Postgres 14" that were said at the start. So:
+The hotkey is nearly always pressed right after the question, so the first thing it does is write down what was said up to that moment. Only then is the model asked. It is told which lines are new since the last answer, so it does not answer the previous question again.
+
+The other interesting part is the memory. Sending the whole transcript on every hotkey press gets slow and expensive after twenty minutes, and sending only the last few lines loses things like "we are on Postgres 14" that were said at the start. So:
 
 - the last 120 seconds stay as they were spoken,
-- anything older is summarised into a single bullet in the background, so the hotkey never waits for it,
-- when ten bullets pile up they are compressed again into five.
+- anything older is summarised into short notes in the background, about a minute of talk at a time, so the hotkey never waits for it,
+- when 24 notes pile up they are packed into 12.
 
-The prompt that produces the answer always has the same two parts: the notes, then the last two minutes. If nothing in there looks like a question, the model is told to stay quiet instead of making something up.
+If nothing new looks like a question, the model is told to stay quiet. If the question is about something that was never said in the call, like a budget, it is told to say you will check instead of making a number up.
+
+### Staying inside the free plan
+
+Groq's [free limits](https://console.groq.com/docs/rate-limits) (December 2026) are 10 requests a minute and 100 a day for each model, and half an hour of sound an hour for each Whisper model. Cutting the sound every 5 seconds, as the web version used to, used up a day's requests in about 8 minutes of talk. Now:
+
+- a piece is 18 to 28 seconds of speech, cut at a pause, with the silence left out. Shorter ones go out when you ask or when the talking stops,
+- when Whisper large-v3 is over its limit, large-v3-turbo takes over. Together that is about an hour of non-stop talk,
+- notes are written by GPT-OSS 20B, so they don't use up the requests the answers need,
+- when everything is over its limit the page says for how long, keeps the sound and writes it down afterwards.
 
 ## Two versions
 
@@ -37,8 +48,8 @@ The prompt that produces the answer always has the same two parts: the notes, th
 |---|---|---|
 | Runs as | Python app, small always-on-top window | Static page, nothing to install |
 | Hears | Whatever the speakers play (loopback, so Zoom/Meet/Teams all work) | A browser tab you share, or the microphone |
-| Speech to text | `faster-whisper` on your own GPU, falls back to CPU | Whisper through Groq |
-| Answers | GPT-OSS 20B through Groq | GPT-OSS 20B through Groq |
+| Speech to text | `faster-whisper` on your own GPU (large-v3-turbo), or the small model on the CPU | Whisper large-v3 through Groq |
+| Answers | GPT-OSS 120B through Groq | GPT-OSS 120B through Groq |
 | Hotkey | `Ctrl+Alt+Space`, works from any window | `Ctrl+Space`, while the page is focused |
 
 I wrote the desktop one first. The web one came later so people could try it without cloning anything; its memory logic (`web/brain.js`) is a straight port of `desktop/brain.py`.
@@ -71,14 +82,15 @@ python -m http.server 8000     # any static server works
 There is no build step and no backend. The Groq key you paste is kept in the browser's local storage and sent only to `api.groq.com`. The key window has a **Get a free key** button that opens Groq's keys page, and Save checks the key with Groq before keeping it.
 
 ```bash
-npm test                        # memory logic and the Groq model fallback, plain node:test
+npm test                        # web: cutting the sound, memory, Groq limits. Plain node:test
+uv run --with numpy python -m unittest tests/test_desktop.py   # desktop, with a fake sound card
 ```
 
 ## Things I know are not great yet
 
-- Whisper works on fixed 5-second pieces, so a sentence that crosses a boundary can come out split in two. Proper voice-activity chunking would fix it.
+- While people keep talking, the web version shows new lines only every 20 to 30 seconds. Pressing the hotkey brings it up to date at once.
 - Nobody is labelled. The transcript does not know who is speaking, so the model has to guess which question was meant for me.
-- English only for now.
+- English and Hindi (also mixed) are what I tested. A question in Hindi gets its answer in Hinglish. If Whisper guesses the wrong language, set it under "Spoken".
 - The browser version can only hear a tab that is shared with "Also share tab audio" ticked, and that option exists in Chrome and Edge, not Firefox or Safari.
 - The sample meeting on the site is scripted: the lines and the two answers are written by hand so it works without a key. The window, pruning and notes you see during it are the real code running on a shortened 20-second window.
 
